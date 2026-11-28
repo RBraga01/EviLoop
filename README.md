@@ -2,39 +2,70 @@
 
 **Act. Verify. Close.**
 
-*A wearable-first platform for guided workflows, human decisions, and traceable outcomes.*
+EviLoop guides people through work on a wearable display and records what they confirm. When a step needs help, the next person can see the exception, the proposed resolution and whether someone checked the result.
 
-## Overview
+![Team handoff decision on the official Even Hub Simulator. The wearer chooses Standard or Extra note.](docs/media/team-handoff.png)
 
-EviLoop is an early-stage workflow execution platform designed to help people act on structured processes **while the work is happening**.
+## What works
 
-Instead of treating a checklist item as the end of a task, EviLoop focuses on the complete loop: guide the next action, capture a human decision, handle exceptions or handoffs, verify the outcome, and record what happened.
+- Run a versioned procedure with multiple steps and choices. The next step depends on the wearer's decision.
+- Open an exception in Notion for a configured role. An authorized person can propose a resolution in the same case.
+- Recheck the result and close only after a passing report is read back from Notion. An unsuccessful recheck keeps the exception open.
+- Keep a local record of decisions, timestamps, procedure versions and pending updates. A pending write can be reconciled after a restart.
 
-Lightweight smart-glasses interfaces can make the next step available at a glance. A configurable workflow core is intended to keep the process consistent and reusable beyond any single device, profession, or scenario.
+## Two workflows
 
-## Product direction
+[Event equipment setup](workflows/event-setup.json) is the Heads Up Hackathon demo. A technician follows a setup procedure, reports a failed HDMI check and verifies the result after a supervisor proposes a fix. The current three-step workflow created a real Notion case. An earlier version completed a real Notion close. The current workflow's recovery and closure were also exercised with a mock Notion API.
 
-EviLoop is being designed around six capabilities:
+[Team handoff](workflows/team-handoff.json) uses the same engine. It can go straight to confirmation or require an extra note in an existing shift log first. Both paths ran in the official Even Hub Simulator.
 
-- **Guided execution** — present clear, actionable steps and context-sensitive choices.
-- **Human control** — capture explicit confirmations, decisions, and reported results.
-- **Exception handling** — flag blocked or failed steps instead of silently marking them complete.
-- **Handoffs and resolution** — track when another person needs to act and what resolution was proposed.
-- **Verified closure** — require the checks defined by a workflow before an item can be closed.
-- **Traceability** — preserve relevant actions, timestamps, workflow versions, and outcomes.
+The wearer input was scripted for verification. The live closure used a human's Notion comment in the demo supervisor role. Physical G2 hardware and an installed package have yet to be tested. The MVP runs one workflow instance per database. Named assignment and notifications are outside this release.
 
-Workflows should be **configurable rather than hardcoded**. The same underlying logic may support equipment readiness, maintenance, team coordination, logistics, onboarding, or other structured work.
+## Architecture
 
-These are product goals, **not claims that every capability is already implemented**. EviLoop records human-reported outcomes; it does not independently certify physical conditions or replace professional judgment.
+| Component | Responsibility |
+| --- | --- |
+| EviLoop Core | Validates versioned JSON definitions and decides which step follows a confirmation or recheck. |
+| Even G2 client | Shows the current step, choices and exception status through the public Even Hub SDK. |
+| API and SQLite | Persist the active case and evidence, reject stale decisions and reconcile pending writes. |
+| Notion adapter | Creates exceptions, checks the supervisor's comment, and reads back saved results. |
 
-## First prototype
+[Architecture and workflow format](docs/architecture.md)
 
-The initial prototype targets **Even Realities G2** through the **Even Hub SDK** and official simulator, with **Notion** as the first planned external workflow integration.
+## Run in the simulator
 
-An event-equipment preparation workflow is used as a **demonstration scenario only**. It is not the definition or limit of the product.
+Use Node.js 24 with npm and Python 3.14. From the repository root in PowerShell:
 
-The implementation is intended to separate the workflow engine, wearable presentation layer, external integrations, and scenario data.
+```powershell
+py -3.14 -m venv .venv
+.venv/Scripts/python.exe -m pip install -r apps/api/requirements-dev.txt
+npm ci --prefix apps/glasses
+npm run build --prefix apps/glasses
+$env:PYTHONPATH = "apps/api"
+$env:EVILOOP_WORKFLOW = "workflows/team-handoff.json"
+$env:EVILOOP_DB = ".local/team-handoff.sqlite3"
+.venv/Scripts/python.exe -m uvicorn verified_loop.app:create_app --factory --host 127.0.0.1 --port 8000
+```
 
-## Status
+In a second terminal:
 
-**In development.** Documentation, supported integrations, and verified capabilities will be updated as working functionality becomes available.
+```sh
+npm run simulator --prefix apps/glasses -- http://127.0.0.1:8000
+```
+
+Scroll to select an action and tap to confirm. On macOS or Linux, use `python3.14 -m venv .venv`, `.venv/bin/python` and `export` for the environment variables.
+
+For the event workflow and real Notion integration, use a separate database and follow the [Notion setup](docs/notion.md).
+
+## Verify
+
+```powershell
+.venv/Scripts/python.exe -m pytest
+npm run lint --prefix apps/glasses
+npm test --prefix apps/glasses
+$env:PYTHONPATH = "apps/api"
+.venv/Scripts/python.exe tests/simulator_handoff.py --output .local/handoff-check
+.venv/Scripts/python.exe tests/simulator_gate3.py --output .local/event-check
+```
+
+EviLoop's application code, fixtures and demo assets were created during the hackathon. Existing upstream packages are listed in the [third-party attribution and hackathon disclosure](PROVENANCE.md).

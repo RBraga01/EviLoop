@@ -1,0 +1,30 @@
+name: Verify
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  first-workflow:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/glasses/package-lock.json
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: apps/api/requirements*.txt
+      - run: npm ci --prefix apps/glasses
+      - run: npm run lint --prefix apps/glasses
+      - run: npm run build --prefix apps/glasses
+      - run: npm test --prefix apps/glasses
+      - run: python -m pip install -r apps/api/requirements-dev.txt
+      - run: python -m pytest

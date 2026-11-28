@@ -1,0 +1,57 @@
+{
+  "id": "team-handoff",
+  "name": "Team handoff",
+  "version": "handoff-v1",
+  "start": "review-handoff",
+  "steps": {
+    "review-handoff": {
+      "title": "Review handoff",
+      "prompt": "Does the next shift need an extra note?",
+      "choices": [
+        {
+          "id": "standard",
+          "label": "Standard",
+          "transition": {
+            "effect": "advance",
+            "target": "acknowledge"
+          }
+        },
+        {
+          "id": "extra-note",
+          "label": "Extra note",
+          "transition": {
+            "effect": "advance",
+            "target": "record-note"
+          }
+        }
+      ]
+    },
+    "record-note": {
+      "title": "Record extra note",
+      "prompt": "Add the extra note to your shift log.",
+      "choices": [
+        {
+          "id": "note-recorded",
+          "label": "Note recorded",
+          "transition": {
+            "effect": "advance",
+            "target": "acknowledge"
+          }
+        }
+      ]
+    },
+    "acknowledge": {
+      "title": "Confirm handoff",
+      "prompt": "Confirm the next shift has the handoff.",
+      "choices": [
+        {
+          "id": "acknowledged",
+          "label": "Confirm",
+          "transition": {
+            "effect": "complete"
+          }
+        }
+      ]
+    }
+  }
+}

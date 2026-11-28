@@ -1,0 +1,67 @@
+{
+  "id": "event-setup",
+  "name": "Event equipment setup",
+  "version": "av-kit-v2",
+  "start": "review-plan",
+  "legacy": {
+    "version": "av-kit-v1",
+    "step": "hdmi-signal"
+  },
+  "steps": {
+    "review-plan": {
+      "title": "Review setup plan",
+      "prompt": "Confirm the room and source for this setup.",
+      "choices": [
+        {
+          "id": "reviewed",
+          "label": "Reviewed",
+          "transition": {
+            "effect": "advance",
+            "target": "connect-feed"
+          }
+        }
+      ]
+    },
+    "connect-feed": {
+      "title": "Connect the feed",
+      "prompt": "Connect the source to the monitor.",
+      "choices": [
+        {
+          "id": "connected",
+          "label": "Connected",
+          "transition": {
+            "effect": "advance",
+            "target": "hdmi-signal"
+          }
+        }
+      ]
+    },
+    "hdmi-signal": {
+      "title": "HDMI signal",
+      "prompt": "Is the monitor showing a stable picture?",
+      "symbol": "signal",
+      "choices": [
+        {
+          "id": "pass",
+          "label": "Pass",
+          "transition": {
+            "effect": "complete"
+          }
+        },
+        {
+          "id": "fail",
+          "label": "Fail",
+          "transition": {
+            "effect": "exception"
+          }
+        }
+      ],
+      "exception": {
+        "assigned_role": "AV supervisor",
+        "verified": {
+          "effect": "complete"
+        }
+      }
+    }
+  }
+}
