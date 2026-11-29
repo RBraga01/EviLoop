@@ -6,7 +6,7 @@
 
 When work changes hands, the next person needs to know where it stopped and what still needs fixing. EviLoop puts the next step on smart glasses and saves your place. If something goes wrong, the report, the proposed fix and the result of the check stay together.
 
-**[Watch the 1m24 demo](docs/media/eviloop-demo.mp4)**
+**[Watch the 1m39 demo on YouTube](https://youtu.be/qlUveIottMg)**
 
 ![Four Even Hub Simulator captures show a failed check, a proposed fix, a confirmed result and a voice note awaiting confirmation. The case is real, with the recheck reported in the simulator. The note uses test audio.](docs/media/eviloop-simulator.png)
 
