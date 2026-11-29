@@ -3,15 +3,14 @@ import sqlite3
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 
+from case_fixtures import case_app, case_state, local_client
 from notion_mock import FAKE_TOKEN, REMOTE, NotionHTTPMock
-from verified_loop.app import create_app
 from verified_loop.notion import parse_page_id
 
 
 def decision(client):
-    case = client.get("/api/case").json()
+    case = case_state(client).json()
     for step, choice in [("review-plan", "reviewed"), ("connect-feed", "connected")]:
         if case["step"]["id"] == step:
             case = client.post("/api/decision/" + choice, json=decision_for(case)).raise_for_status().json()
@@ -38,8 +37,8 @@ def workspace(tmp_path):
     remote = NotionHTTPMock()
     db = tmp_path / "cases.sqlite3"
     with remote.client() as http:
-        app = create_app(db, remote.provider(http), use_environment=False)
-        with TestClient(app, base_url="http://localhost") as api:
+        app = case_app(db, remote.provider(http), use_environment=False)
+        with local_client(app, base_url="http://localhost") as api:
             yield api, remote, db
 
 
@@ -101,12 +100,12 @@ def test_lost_create_reply_reconciles_after_restart(tmp_path):
     remote.drop_create_reply = True
     db = tmp_path / "cases.sqlite3"
     with remote.client() as http:
-        with TestClient(create_app(db, remote.provider(http), use_environment=False), base_url="http://localhost") as client:
+        with local_client(case_app(db, remote.provider(http), use_environment=False), base_url="http://localhost") as client:
             pending = client.post("/api/fail", json=decision(client)).json()
             assert pending["status"] == "SYNC_PENDING"
             assert pending["remote_page_id"] is None
-        with TestClient(create_app(db, remote.provider(http), use_environment=False), base_url="http://localhost") as client:
-            assert client.get("/api/case").json() == pending
+        with local_client(case_app(db, remote.provider(http), use_environment=False), base_url="http://localhost") as client:
+            assert case_state(client).json() == pending
             assert retry(client, pending).json()["status"] == "WAITING_RESOLUTION"
     assert remote.posts == 1
 
@@ -122,7 +121,7 @@ def test_ambiguous_5xx_with_no_visible_page_stays_pending(workspace):
 
 
 def test_missing_configuration_records_locally(tmp_path):
-    with TestClient(create_app(tmp_path / "cases.sqlite3", use_environment=False), base_url="http://localhost") as client:
+    with local_client(case_app(tmp_path / "cases.sqlite3", use_environment=False), base_url="http://localhost") as client:
         pending = client.post("/api/fail", json=decision(client)).json()
         assert pending["status"] == "SYNC_PENDING"
         assert pending["sync_issue"] == "notion_not_configured"
@@ -134,7 +133,7 @@ def test_stale_version_and_foreign_origin_are_rejected(workspace):
     assert client.post("/api/fail", json=action, headers={"Origin": "https://outside.example"}).status_code == 403
     with sqlite3.connect(db) as connection:
         connection.execute("UPDATE active_case SET procedure_version = 'av-kit-obsolete'")
-    assert client.get("/api/case").json()["status"] == "STALE_VERSION_BLOCKED"
+    assert case_state(client).json()["status"] == "STALE_VERSION_BLOCKED"
     assert client.post("/api/fail", json=action).status_code == 409
     assert remote.posts == 0
 

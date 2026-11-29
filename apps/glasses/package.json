@@ -1,6 +1,6 @@
 {
   "name": "eviloop-g2",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,9 @@
     "test": "vitest run",
     "simulator": "evenhub-simulator"
   },
-  "dependencies": { "@evenrealities/even_hub_sdk": "0.0.16" },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "0.0.16"
+  },
   "devDependencies": {
     "@evenrealities/evenhub-simulator": "0.9.5",
     "typescript": "6.0.3",

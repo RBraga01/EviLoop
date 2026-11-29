@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest"
-import { view } from "./view"
+import { screenFor, view } from "./view"
 import type { CaseState } from "./view"
 
 const pending: CaseState = {
   case_id: "case",
   workflow_id: "event-setup",
+  step_number: 3,
   workflow_name: "Event equipment setup",
   step: {
     id: "hdmi-signal", title: "HDMI signal", prompt: "Is the monitor showing a stable picture?",
@@ -30,8 +31,7 @@ describe("EviLoop workflow screens", () => {
   it("leads with the task and the operator choices", () => {
     const screen = view({ ...pending, status: "CHECK_READY" })
     expect(screen.title).toBe("HDMI signal")
-    expect(screen.mark).toBe("signal")
-    expect(screen.stage).toBe(0)
+    expect(screen.progress).toBe("Step 3")
     expect(screen.choices.map(choice => choice.label)).toEqual(["Pass", "Fail"])
   })
 
@@ -44,23 +44,22 @@ describe("EviLoop workflow screens", () => {
       },
     })
     expect(screen.title).toBe("Review handoff")
-    expect(screen.mark).toBe("task")
+    expect(screen.context).toBe("Team handoff")
     expect(screen.choices).toEqual([{ action: "decision/extra-note", label: "Extra note" }])
   })
 
   it("keeps the failure pending until the Notion write is confirmed", () => {
     const screen = view({ ...pending, remote_page_id: "remote" })
-    expect(screen.title).toBe("Saving exception")
-    expect(screen.mark).toBe("sync")
-    expect(screen.choices.map(choice => choice.action)).toEqual(["retry"])
+    expect(screen.title).toBe("Problem saved locally")
+    expect(screen.choices.map(choice => choice.action)).toEqual(["retry", "home"])
   })
 
   it("shows a recorded failure and refresh only after readback", () => {
     expect(view({ ...recorded, last_remote_sync_at: null }).mark).toBe("warning")
     const next = view(recorded)
-    expect(next.title).toBe("Waiting for resolution")
-    expect(next.stage).toBe(1)
-    expect(next.detail).toBe("Recorded in Notion.")
+    expect(next.title).toBe("Waiting for a fix")
+    expect(next.progress).toBe("Step 3")
+    expect(next.detail).toContain("Report confirmed in Notion.")
     expect(next.choices[0].action).toBe("refresh")
   })
 
@@ -70,28 +69,43 @@ describe("EviLoop workflow screens", () => {
       resolution: { summary: "Replace the HDMI adapter and reseat the cable.", origin: "demo_supervisor" },
     }
     const proposal = view(resolution)
-    expect(proposal.stage).toBe(2)
-    expect(proposal.mark).toBe("fix")
-    expect(proposal.detail).toBe(resolution.resolution?.summary)
-    expect(proposal.context).toBe("Demo supervisor")
+    expect(proposal.detail.replace(/\n/g, " ")).toBe(resolution.resolution?.summary)
+    expect(proposal.context).toBe("Demo-role reviewer")
     expect(proposal.choices[0].action).toBe("retest")
-    expect(view(resolution, false, true).choices.map(choice => choice.action))
+    expect(view(resolution, true).choices.map(choice => choice.action))
       .toEqual(["recheck-pass", "recheck-fail"])
   })
 
   it("reserves the verified mark for a confirmed result", () => {
     const waiting = view({ ...recorded, status: "SYNC_PENDING_CLOSE" })
-    expect(waiting.title).toBe("Saving result")
-    expect(waiting.mark).toBe("sync")
+    expect(waiting.title).toBe("Result saved locally")
     const closed = view({ ...recorded, status: "CLOSED" })
-    expect(closed.title).toBe("Verified closed")
+    expect(closed.title).toBe("Work complete")
     expect(closed.mark).toBe("verified")
-    expect(closed.choices).toEqual([])
+    expect(closed.choices).toEqual([{ action: "home", label: "Back to Home" }])
   })
 
   it("offers recovery actions for connection loss and rate limits", () => {
-    expect(view(null).choices[0].action).toBe("reload")
-    expect(view(pending, true).choices).toEqual([])
+    expect(screenFor({ mode: "CASE", run: pending }, "refresh", false, null).choices).toEqual([])
+    expect(screenFor({ mode: "CASE", run: pending }, null, false, "refresh").choices[0].action).toBe("refresh")
     expect(view({ ...pending, sync_issue: "notion_http_429" }).detail).toContain("Wait")
+  })
+})
+
+describe("EviLoop entry screens", () => {
+  it("offers explicit new work and resume", () => {
+    expect(screenFor({ mode: "HOME" }, null, false, null).choices.map(choice => choice.label))
+      .toEqual(["Start New Work", "Resume Work"])
+  })
+
+  it("shows available workflows from the server and handles an empty resume list", () => {
+    const picker = screenFor({
+      mode: "WORKFLOWS", items: [{ id: "shift", name: "Shift check" }], index: 0,
+    }, null, false, null)
+    expect(picker.title).toBe("Shift check")
+    expect(picker.choices.map(choice => choice.action)).toEqual(["start-run", "home"])
+    const empty = screenFor({ mode: "RESUME", items: [], index: 0 }, null, false, null)
+    expect(empty.title).toBe("No unfinished work")
+    expect(empty.choices.map(choice => choice.action)).toEqual(["home"])
   })
 })

@@ -4,16 +4,16 @@ import json
 import tempfile
 from pathlib import Path
 
-from simulator_workflow import get_json, launch_simulator
+from simulator_workflow import current_run, enter_workflow, launch_simulator
 from verified_loop.app import ROOT, create_app
 from verified_loop.workflow import load_workflow
 
 
 def drive(sim, web, extra_note):
-    ready = sim.await_log("[verified-loop] ready")
-    start = get_json(web, "/api/case")
+    ready = enter_workflow(sim, web, "team-handoff")
+    start = current_run(web)
     assert (start["workflow_id"], start["step"]["id"]) == ("team-handoff", "review-handoff")
-    assert [choice["label"] for choice in start["step"]["choices"]] == ["Standard", "Extra note"]
+    assert [choice["label"] for choice in start["step"]["choices"]] == ["No extra note", "Add note first"]
     frame = sim.capture("01-review")
     assert any("HUD graphics accepted" in entry["message"] for entry in sim.entries())
     if extra_note:
@@ -21,15 +21,15 @@ def drive(sim, web, extra_note):
         ready = sim.await_log("screen CHECK_READY", ready)
         sim.gesture("click")
         ready = sim.await_log("screen CHECK_READY", ready)
-        assert get_json(web, "/api/case")["step"]["id"] == "record-note"
+        assert current_run(web)["step"]["id"] == "record-note"
         frame = sim.capture("02-extra-note", frame)
     sim.gesture("click")
     ready = sim.await_log("screen CHECK_READY", ready)
-    assert get_json(web, "/api/case")["step"]["id"] == "acknowledge"
+    assert current_run(web)["step"]["id"] == "acknowledge"
     frame = sim.capture("03-confirm", frame)
     sim.gesture("click")
     sim.await_log("screen CHECK_PASSED", ready)
-    end = get_json(web, "/api/case")
+    end = current_run(web)
     assert end["status"] == "CHECK_PASSED"
     assert end["remote_page_id"] is None
     sim.capture("04-complete", frame)

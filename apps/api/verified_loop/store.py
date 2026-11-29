@@ -17,6 +17,7 @@ log = logging.getLogger("uvicorn.error")
 class CaseStore:
     def __init__(
         self, path: Path, provider: WorkItemProvider | None, workflow: WorkflowDefinition,
+        *, run_id: UUID | None = None,
     ):
         self.engine = WorkflowEngine(workflow)
         self.path = path
@@ -51,17 +52,19 @@ class CaseStore:
             self.add_column(db, "active_case", "resolution")
             self.add_column(db, "active_case", "resolution_after")
             self.add_column(db, "active_case", "retry_until")
-            for column in ("workflow_id", "step_id", "exception_event_id"):
+            for column in ("workflow_id", "step_id", "exception_event_id", "run_definition"):
                 self.add_column(db, "active_case", column)
-            for column in ("remote_payload", "step_id", "exception_event_id", "recheck_record"):
+            for column in ("remote_payload", "step_id", "exception_event_id", "recheck_record", "confirmed_note"):
                 self.add_column(db, "evidence", column)
             definition = self.engine.definition
             now = utc_now()
             db.execute(
                 """INSERT OR IGNORE INTO active_case
-                   (singleton, case_id, procedure_version, status, opened_at, updated_at, workflow_id, step_id)
-                   VALUES (1, ?, ?, 'CHECK_READY', ?, ?, ?, ?)""",
-                (str(uuid4()), definition.version, now, now, definition.id, definition.start),
+                   (singleton, case_id, procedure_version, status, opened_at, updated_at,
+                    workflow_id, step_id, run_definition)
+                   VALUES (1, ?, ?, 'CHECK_READY', ?, ?, ?, ?, ?)""",
+                (str(run_id or uuid4()), definition.version, now, now, definition.id, definition.start,
+                 definition.model_dump_json() if run_id else None),
             )
 
     @staticmethod
@@ -80,6 +83,11 @@ class CaseStore:
     def get(self) -> Case:
         with self.db() as db:
             row = dict(db.execute("SELECT * FROM active_case").fetchone())
+            transitions = db.execute(
+                """SELECT kind, step_id FROM evidence WHERE case_id = ?
+                   AND (kind LIKE 'decision:%' OR kind = 'closed')""", (row["case_id"],),
+            ).fetchall()
+        row["step_number"] = self.engine.step_number(transitions)
         definition = self.engine.definition
         legacy_step = definition.legacy.step if definition.legacy else definition.start
         step_id = row["step_id"] or legacy_step
@@ -111,18 +119,26 @@ class CaseStore:
             self.engine.validate_version(case, action)
             with self.db() as db:
                 if self.replayed(db, action, kind, choice_id):
+                    note = db.execute("SELECT confirmed_note FROM evidence WHERE event_id = ?",
+                                      (str(action.event_id),)).fetchone()["confirmed_note"]
+                    if note != action.confirmed_note:
+                        raise Conflict("event_id_already_used")
                     return case
                 self.engine.validate(case, action)
-                transition = self.engine.decide(case, choice_id).transition
+                choice = self.engine.decide(case, choice_id)
+                if choice.voice_note != (action.confirmed_note is not None):
+                    raise Conflict("confirmation_must_match_choice")
+                transition = choice.transition
                 status = {"advance": "CHECK_READY", "complete": "CHECK_PASSED", "exception": "SYNC_PENDING"}
                 event_id = str(action.event_id)
                 exception_id = event_id if transition.effect == "exception" else None
                 now = utc_now()
                 db.execute(
                     """INSERT INTO evidence (event_id, case_id, kind, actor_origin,
-                       timestamp_utc, procedure_version, step_id, exception_event_id)
-                       VALUES (?, ?, ?, 'wearer_self_report', ?, ?, ?, ?)""",
-                    (event_id, str(case.case_id), kind, now, case.procedure_version, case.step.id, exception_id),
+                       timestamp_utc, procedure_version, step_id, exception_event_id, confirmed_note)
+                       VALUES (?, ?, ?, 'wearer_self_report', ?, ?, ?, ?, ?)""",
+                    (event_id, str(case.case_id), kind, now, case.procedure_version, case.step.id, exception_id,
+                     action.confirmed_note),
                 )
                 db.execute(
                     """UPDATE active_case SET status = ?, step_id = ?, exception_event_id = ?,

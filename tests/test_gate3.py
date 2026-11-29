@@ -6,12 +6,11 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
+from case_fixtures import case_app, case_state, local_client
 from notion_mock import FAKE_TOKEN, PARENT
 from test_first_workflow import decision, retry
 from test_resolution import BLOCK, SUPERVISOR, ResolutionHTTPMock, action
-from verified_loop.app import create_app
 from verified_loop.notion import NotionProvider
 
 
@@ -41,8 +40,8 @@ def setup(tmp_path):
         provider = NotionProvider(http, PARENT, supervisor_ids={SUPERVISOR})
 
         def open_app(**kwargs):
-            app = create_app(db, provider, use_environment=False, **kwargs)
-            return TestClient(app, base_url="http://localhost")
+            app = case_app(db, provider, use_environment=False, **kwargs)
+            return local_client(app, base_url="http://localhost")
 
         yield remote, db, open_app
 
@@ -55,10 +54,12 @@ def prepare_review(api, remote):
 
 def test_trusted_host_and_origin_are_both_required(tmp_path, monkeypatch):
     monkeypatch.setenv("VERIFIED_LOOP_ORIGIN", "https://demo.example")
-    app = create_app(tmp_path / "cases.sqlite3", use_environment=False)
-    with TestClient(app, base_url="https://demo.example") as api:
+    monkeypatch.setenv("EVILOOP_ACCESS_PASSWORD", "test-fixture-password-24-characters")
+    app = case_app(tmp_path / "cases.sqlite3", use_environment=False)
+    with local_client(app, base_url="https://demo.example",
+                      auth=("eviloop", "test-fixture-password-24-characters")) as api:
         payload = decision(api)
-        assert api.get("/api/case", headers={"Host": "unrelated.example"}).status_code == 400
+        assert api.get("/api/runs", headers={"Host": "unrelated.example"}).status_code == 400
         reply = api.post("/api/pass", json=payload, headers={"Origin": "https://unrelated.example"})
         assert reply.status_code == 403
         assert "access-control-allow-origin" not in reply.headers
@@ -104,7 +105,7 @@ def test_stale_procedure_blocks_pending_replay_after_restart(setup):
     with closing(sqlite3.connect(db)) as sql, sql:
         sql.execute("UPDATE active_case SET procedure_version = 'av-kit-obsolete'")
     with open_app() as api:
-        assert api.get("/api/case").json()["status"] == "STALE_VERSION_BLOCKED"
+        assert case_state(api).json()["status"] == "STALE_VERSION_BLOCKED"
         assert api.post("/api/recheck-pass", json=result).status_code == 409
         assert retry(api, pending).status_code == 409
     assert remote.patches == 1
@@ -119,11 +120,11 @@ def test_lost_recheck_response_reconciles_once_after_restart(setup, result):
         pending = api.post(f"/api/recheck-{result}", json=action(review, True)).json()
         assert pending["status"] == ("SYNC_PENDING_CLOSE" if result == "pass" else "SYNC_PENDING_RECHECK")
     with open_app() as api:
-        assert api.get("/api/case").json()["status"] == pending["status"]
+        assert case_state(api).json()["status"] == pending["status"]
         with ThreadPoolExecutor(max_workers=2) as executor:
             replies = list(executor.map(lambda _: retry(api, pending), range(2)))
         assert sorted(reply.status_code for reply in replies) == [200, 409]
-        final = api.get("/api/case").json()
+        final = case_state(api).json()
         assert final["status"] == ("CLOSED" if result == "pass" else "WAITING_RESOLUTION")
     assert remote.posts == remote.patches == 1
     with closing(sqlite3.connect(db)) as sql:

@@ -1,7 +1,7 @@
 {
   "id": "team-handoff",
   "name": "Team handoff",
-  "version": "handoff-v1",
+  "version": "handoff-v2",
   "start": "review-handoff",
   "steps": {
     "review-handoff": {
@@ -10,7 +10,7 @@
       "choices": [
         {
           "id": "standard",
-          "label": "Standard",
+          "label": "No extra note",
           "transition": {
             "effect": "advance",
             "target": "acknowledge"
@@ -18,7 +18,7 @@
         },
         {
           "id": "extra-note",
-          "label": "Extra note",
+          "label": "Add note first",
           "transition": {
             "effect": "advance",
             "target": "record-note"
@@ -27,12 +27,22 @@
       ]
     },
     "record-note": {
-      "title": "Record extra note",
-      "prompt": "Add the extra note to your shift log.",
+      "title": "Add the shift note",
+      "prompt": "Dictate a note here, or confirm that you wrote it in the shift log.",
+      "prompt_without_voice": "Write the note in your shift log, then confirm here.",
       "choices": [
         {
+          "id": "voice-note",
+          "label": "Dictate a note",
+          "voice_note": true,
+          "transition": {
+            "effect": "advance",
+            "target": "acknowledge"
+          }
+        },
+        {
           "id": "note-recorded",
-          "label": "Note recorded",
+          "label": "I wrote the note",
           "transition": {
             "effect": "advance",
             "target": "acknowledge"
@@ -46,7 +56,7 @@
       "choices": [
         {
           "id": "acknowledged",
-          "label": "Confirm",
+          "label": "They have it",
           "transition": {
             "effect": "complete"
           }

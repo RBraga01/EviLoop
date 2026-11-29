@@ -8,114 +8,71 @@ import {
   TextContainerUpgrade,
 } from "@evenrealities/even_hub_sdk"
 import type { EvenAppBridge } from "@evenrealities/even_hub_sdk"
+import { nativeBody, shorten, wrap } from "./layout"
 import type { Mark, Screen } from "./view"
 
-const stages = ["ACT", "FIX", "VERIFY", "CLOSE"]
+const margin = 24
+const panelWidth = 528
+const tileWidth = panelWidth / 2
+const headingHeight = 76
 
-function tile(width: number, height: number) {
-  const canvas = document.createElement("canvas")
-  canvas.width = width
-  canvas.height = height
-  const context = canvas.getContext("2d")
-  if (!context) throw new Error("Canvas is unavailable")
-  return { context, png: () => canvas.toDataURL("image/png").split(",")[1] }
-}
-
-function path(ctx: CanvasRenderingContext2D, points: [number, number][]) {
-  ctx.beginPath()
-  ctx.moveTo(...points[0])
-  for (const point of points.slice(1)) ctx.lineTo(...point)
-  ctx.stroke()
-}
-
-function heading(screen: Screen) {
-  const { context: ctx, png } = tile(288, 104)
-  ctx.font = "bold 13px sans-serif"
-  ctx.lineWidth = 2
-  for (const [index, label] of stages.entries()) {
-    const x = 5 + index * 72
-    const active = index === screen.stage
-    const complete = index < screen.stage || (screen.stage === 3 && screen.mark === "verified" && active)
-    ctx.fillStyle = active || complete ? "#ffffff" : "#a0a0a0"
-    ctx.fillText(label, x + 10, 13)
-    ctx.strokeStyle = active || complete ? "#dedede" : "#606060"
-    ctx.beginPath()
-    ctx.arc(x + 3, 28, active ? 4 : 3, 0, Math.PI * 2)
-    if (complete) ctx.fill()
-    else ctx.stroke()
-    if (index !== 3) {
-      ctx.strokeStyle = complete ? "#a0a0a0" : "#606060"
-      path(ctx, [[x + 12, 28], [x + 66, 28]])
-    }
-  }
-  ctx.fillStyle = "#ffffff"
-  ctx.font = "bold 37px sans-serif"
-  ctx.fillText(screen.title, 0, 84, 284)
-  return png()
-}
-
-function symbol(mark: Mark) {
-  const { context: ctx, png } = tile(168, 128)
+function drawMark(ctx: CanvasRenderingContext2D, mark: Mark) {
+  ctx.save()
+  ctx.translate(panelWidth - 33, 12)
+  ctx.strokeStyle = "#ffffff"
+  ctx.lineWidth = 2.5
   ctx.lineCap = "round"
   ctx.lineJoin = "round"
-  ctx.lineWidth = 2
-  ctx.strokeStyle = "#a0a0a0"
   ctx.beginPath()
-  ctx.roundRect(5, 12, 158, 90, 9)
+  if (mark === "verified") {
+    ctx.moveTo(4, 13)
+    ctx.lineTo(12, 21)
+    ctx.lineTo(28, 5)
+  } else if (mark === "warning") {
+    ctx.moveTo(3, 24)
+    ctx.lineTo(15, 4)
+    ctx.lineTo(27, 24)
+    ctx.closePath()
+    ctx.moveTo(15, 11)
+    ctx.lineTo(15, 16)
+    ctx.moveTo(15, 20)
+    ctx.lineTo(15, 20.5)
+  } else {
+    ctx.arc(15, 13, 11, 0.1 * Math.PI, 1.85 * Math.PI)
+    ctx.lineTo(28, 3)
+    ctx.moveTo(28, 3)
+    ctx.lineTo(26, 12)
+    ctx.moveTo(9, 13)
+    ctx.lineTo(14, 18)
+    ctx.lineTo(21, 9)
+  }
   ctx.stroke()
-  if (mark === "signal") {
-    path(ctx, [[78, 102], [78, 115], [59, 115], [109, 115], [90, 115], [90, 102]])
-    ctx.fillStyle = "#a0a0a0"
-    ctx.fillRect(139, 91, 12, 2)
-  }
+  ctx.restore()
+}
 
-  ctx.strokeStyle = "#ffffff"
-  ctx.lineWidth = 5
-  switch (mark) {
-    case "task":
-      path(ctx, [[52, 44], [63, 55], [79, 36]])
-      path(ctx, [[92, 48], [116, 48]])
-      path(ctx, [[52, 69], [116, 69]])
-      break
-    case "signal":
-      path(ctx, [[30, 59], [52, 59], [62, 42], [78, 78], [93, 52], [103, 64], [138, 64]])
-      break
-    case "waiting":
-      ctx.beginPath()
-      ctx.arc(84, 56, 26, 0, Math.PI * 2)
-      ctx.stroke()
-      path(ctx, [[84, 41], [84, 56], [98, 63]])
-      break
-    case "sync":
-    case "retest":
-      ctx.beginPath()
-      ctx.arc(84, 56, 25, 0.08 * Math.PI, 0.88 * Math.PI)
-      ctx.stroke()
-      ctx.beginPath()
-      ctx.arc(84, 56, 25, 1.08 * Math.PI, 1.88 * Math.PI)
-      ctx.stroke()
-      path(ctx, [[111, 33], [108, 47], [94, 43]])
-      path(ctx, [[57, 79], [60, 65], [74, 69]])
-      if (mark === "retest") {
-        ctx.lineWidth = 3
-        path(ctx, [[72, 54], [80, 62], [96, 49]])
-      }
-      break
-    case "fix":
-      path(ctx, [[98, 36], [108, 30], [109, 41], [99, 52], [88, 52], [67, 75], [58, 67], [80, 44], [80, 33], [89, 27], [91, 38], [98, 36]])
-      break
-    case "verified":
-      ctx.lineWidth = 8
-      path(ctx, [[58, 55], [77, 74], [112, 38]])
-      break
-    case "warning":
-      path(ctx, [[84, 27], [113, 77], [55, 77], [84, 27]])
-      path(ctx, [[84, 43], [84, 57]])
-      ctx.fillStyle = "#ffffff"
-      ctx.fillRect(82, 65, 4, 4)
-      break
-  }
-  return png()
+function heading(screen: Screen): string[] {
+  const canvas = document.createElement("canvas")
+  canvas.width = panelWidth
+  canvas.height = headingHeight
+  const ctx = canvas.getContext("2d")
+  if (!ctx) throw new Error("Canvas is unavailable")
+  ctx.font = "600 31px sans-serif"
+  ctx.textBaseline = "top"
+  ctx.fillStyle = "#ffffff"
+  const width = screen.mark ? panelWidth - 49 : panelWidth
+  const measure = (line: string) => ctx.measureText(line).width
+  const lines = wrap(screen.title, width - 4, measure)
+  if (lines.length > 2) lines[1] = shorten(lines[1] + "...", width - 4, measure)
+  for (const [index, line] of lines.slice(0, 2).entries()) ctx.fillText(line, 0, 4 + index * 35)
+  if (screen.mark) drawMark(ctx, screen.mark)
+
+  return [0, tileWidth].map(x => {
+    const tile = document.createElement("canvas")
+    tile.width = tileWidth
+    tile.height = headingHeight
+    tile.getContext("2d")!.drawImage(canvas, x, 0, tileWidth, headingHeight, 0, 0, tileWidth, headingHeight)
+    return tile.toDataURL("image/png").split(",")[1]
+  })
 }
 
 function text(
@@ -128,42 +85,50 @@ function text(
   })
 }
 
-function buttonLabel(label: string, focused: boolean) {
-  return focused ? ">  " + label : label
+function buttonLabel(label: string, focused: boolean, width: number) {
+  return shorten((focused ? ">  " : "") + label, width - 20)
+}
+
+const actionIds = [5, 6, 11]
+
+function actionWidth(screen: Screen) {
+  return screen.choices.length < 2 ? panelWidth
+    : Math.floor((panelWidth - 16 * (screen.choices.length - 1)) / screen.choices.length)
 }
 
 function textLayout(screen: Screen, selected: number, graphics: boolean) {
+  const buttonWidth = actionWidth(screen)
   const controls = screen.choices.map(({ label }, index) => text(
-    "action-" + index, 5 + index, 24 + 272 * index, 198, 256, 48,
-    buttonLabel(label, index === selected), index === selected ? 4 : 2,
-    { borderWidth: 2, borderColor: 11, borderRadius: 5, paddingLength: 8 },
+    "action-" + index, actionIds[index], margin + (buttonWidth + 16) * index, 199, buttonWidth, 46,
+    buttonLabel(label, index === selected, buttonWidth), index === selected ? 4 : 2,
+    { borderWidth: 1, borderColor: 10, borderRadius: 5, paddingLength: 8 },
   ))
-  const direction = screen.choices.length > 1 ? "Scroll to select / Tap to confirm"
-    : screen.choices.length === 1 ? "Tap to confirm" : "Double-tap to exit"
+  const direction = screen.gesture ?? (screen.choices.length > 1 ? "Swipe to select / Tap to choose"
+    : screen.choices.length === 1 ? "Tap to choose" : "")
+  const joinProgress = !graphics && screen.choices.length === 3
+  const contextWidth = screen.progress && !joinProgress ? 388 : panelWidth
+  const context = joinProgress && screen.progress ? screen.progress + " / " + (screen.context ?? "") : screen.context
   const nodes = [
     text("input", 7, 0, 0, 576, 288, "", 0, { isEventCapture: 1 }),
-    text("detail", 3, 24, 116, graphics ? 340 : 528, 58, screen.detail, 4),
-    text("context", 4, 24, 165, 340, 33, screen.context ?? "", 2),
-    text("gesture", 10, 24, 251, 528, 37, direction, 2),
+    text("context", 1, margin, 15, contextWidth, 34, shorten(context ?? "", contextWidth - 6), 2),
+    text("detail", 3, margin, 115, panelWidth, 83, nativeBody(screen.detail), 4),
+    text("gesture", 10, margin, 249, panelWidth, 38, shorten(direction, 514), 2),
     ...controls,
   ]
+  if (screen.progress && !joinProgress) {
+    nodes.push(text("progress", 4, 435, 15, 117, 34, shorten(screen.progress, 111), 4))
+  }
   if (!graphics) {
-    nodes.unshift(
-      text("step", 1, 24, 20, 528, 32, stages[screen.stage], 2),
-      text("title", 2, 24, 70, 528, 36, screen.title, 4),
-    )
+    nodes.push(text("title", 2, margin, 54, panelWidth, 62,
+      nativeBody(screen.title).split("\n").slice(0, 2).join("\n"), 4))
   }
   return nodes
 }
 
-const imageLayout = [
-  new ImageContainerProperty({
-    containerName: "heading", containerID: 8, xPosition: 24, yPosition: 20, width: 288, height: 104,
-  }),
-  new ImageContainerProperty({
-    containerName: "symbol", containerID: 9, xPosition: 384, yPosition: 38, width: 168, height: 128,
-  }),
-]
+const imageLayout = [0, tileWidth].map((offset, index) => new ImageContainerProperty({
+  containerName: "heading-" + index, containerID: 8 + index,
+  xPosition: margin + offset, yPosition: 47, width: tileWidth, height: headingHeight,
+}))
 
 export function createHud(bridge: EvenAppBridge) {
   let started = false
@@ -175,7 +140,7 @@ export function createHud(bridge: EvenAppBridge) {
     const layout = { containerTotalNum: textObject.length + imageObject.length, textObject, imageObject }
     if (!started) {
       const result = await bridge.createStartUpPageContainer(new CreateStartUpPageContainer(layout))
-      if (result !== 0) throw new Error(`Even Hub startup returned ${result}`)
+      if (result !== 0) throw new Error("Even Hub startup returned " + result)
       started = true
     } else if (!await bridge.rebuildPageContainer(new RebuildPageContainer(layout))) {
       throw new Error("Even Hub did not rebuild the display")
@@ -188,8 +153,8 @@ export function createHud(bridge: EvenAppBridge) {
       for (const [index, { label }] of screen.choices.entries()) {
         const focused = index === selected
         updated = await bridge.textContainerUpgrade(new TextContainerUpgrade({
-          containerID: 5 + index, containerName: "action-" + index,
-          content: buttonLabel(label, focused), textColor: focused ? 4 : 2,
+          containerID: actionIds[index], containerName: "action-" + index,
+          content: buttonLabel(label, focused, actionWidth(screen)), textColor: focused ? 4 : 2,
           contentOffset: 0, contentLength: 0,
         })) && updated
       }
@@ -198,13 +163,12 @@ export function createHud(bridge: EvenAppBridge) {
     try {
       await mount(screen, selected)
       if (!graphics) return
-      const images = [heading(screen), symbol(screen.mark)]
-      for (const [index, imageData] of images.entries()) {
+      for (const [index, imageData] of heading(screen).entries()) {
         const { containerID, containerName } = imageLayout[index]
         const result = await bridge.updateImageRawData(new ImageRawDataUpdate({
           imageData, containerID, containerName,
         }))
-        if (!ImageRawDataUpdateResult.isSuccess(result)) throw new Error("Even Hub did not display the image")
+        if (!ImageRawDataUpdateResult.isSuccess(result)) throw new Error("Even Hub did not display the title")
       }
       console.info("[verified-loop] HUD graphics accepted")
     } catch (error) {

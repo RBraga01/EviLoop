@@ -3,11 +3,10 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
 
+from case_fixtures import case_app, case_state, local_client
 from notion_mock import PARENT, REMOTE, NotionHTTPMock
 from test_first_workflow import decision, retry
-from verified_loop.app import create_app
 from verified_loop.notion import NotionProvider
 
 SUPERVISOR = UUID("bbbbbbbb-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
@@ -74,8 +73,8 @@ def workflow(tmp_path):
     remote = ResolutionHTTPMock()
     with remote.client() as http:
         provider = NotionProvider(http, PARENT, supervisor_ids={SUPERVISOR})
-        app = create_app(tmp_path / "live.db", provider, use_environment=False)
-        with TestClient(app, base_url="http://localhost") as api:
+        app = case_app(tmp_path / "live.db", provider, use_environment=False)
+        with local_client(app, base_url="http://localhost") as api:
             case = api.post("/api/fail", json=decision(api)).json()
             yield api, remote, case
 

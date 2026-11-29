@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from notion_mock import PARENT
-from simulator_workflow import advance_event_setup, get_json, launch_simulator
+from simulator_workflow import advance_event_setup, current_run, enter_resume, launch_simulator
 from test_gate3 import UnstableNotion
 from test_resolution import SUPERVISOR
 from verified_loop.app import create_app
@@ -14,7 +14,7 @@ from verified_loop.notion import NotionProvider
 
 def expect_state(sim, web, state, since):
     event = sim.await_log(f"screen {state}", since)
-    assert get_json(web, "/api/case")["status"] == state
+    assert current_run(web)["status"] == state
     return event
 
 
@@ -32,8 +32,6 @@ def first_session(sim, web, remote):
     ready = advance_event_setup(sim, web)
     initial = sim.capture("01-hdmi-check")
     assert any("HUD graphics accepted" in entry["message"] for entry in sim.entries())
-    equipment = initial.getchannel("A").crop((384, 38, 552, 166))
-    assert sum(pixel > 0 for pixel in equipment.get_flattened_data()) > 250
     sim.gesture("down")
     ready = expect_state(sim, web, "CHECK_READY", ready)
     sim.capture("02-select-fail", initial)
@@ -48,7 +46,7 @@ def first_session(sim, web, remote):
     remote.comments[0]["created_by"]["id"] = str(PARENT)
     sim.gesture("click")
     ready = expect_state(sim, web, "WAITING_RESOLUTION", ready)
-    assert get_json(web, "/api/case")["resolution"] is None
+    assert current_run(web)["resolution"] is None
     assert remote.patches == 0
     waiting = sim.capture("04-unlisted-author-ignored")
 
@@ -74,8 +72,8 @@ def first_session(sim, web, remote):
 
 
 def second_session(sim, web, remote):
-    ready = sim.await_log("[verified-loop] ready")
-    assert get_json(web, "/api/case")["status"] == "SYNC_PENDING_CLOSE"
+    ready = enter_resume(sim, "SYNC_PENDING_CLOSE")
+    assert current_run(web)["status"] == "SYNC_PENDING_CLOSE"
     pending = sim.capture("08-restored-pending")
     sim.gesture("click")
     closed = expect_state(sim, web, "CLOSED", ready)

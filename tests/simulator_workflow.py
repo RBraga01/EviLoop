@@ -2,12 +2,14 @@
 import argparse
 import io
 import json
+import os
 import socket
 import subprocess
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from uuid import UUID
 
@@ -16,6 +18,7 @@ import uvicorn
 from dotenv import load_dotenv
 from PIL import Image
 
+from simulator_auth import authenticated_simulator_url
 from notion_mock import NotionHTTPMock
 from verified_loop.app import ROOT, create_app, notion_from_env
 
@@ -90,19 +93,51 @@ def simulator_path():
     ], cwd=GLASSES, text=True).strip()
 
 
+def current_run(web):
+    summary = get_json(web, "/api/runs")[0]
+    return get_json(web, "/api/runs/" + summary["run_id"])
+
+
+def enter_workflow(sim, web, workflow_id, ready=None):
+    ready = ready or sim.await_log("[verified-loop] ready")
+    sim.gesture("click")
+    ready = sim.await_log("screen WORKFLOWS", ready)
+    choices = get_json(web, "/api/workflows")
+    target = next(index for index, item in enumerate(choices) if item["id"] == workflow_id)
+    for _ in range(target):
+        sim.gesture("down")
+        ready = sim.await_log("screen WORKFLOWS", ready)
+        sim.gesture("click")
+        ready = sim.await_log("screen WORKFLOWS", ready)
+    sim.gesture("click")
+    ready = sim.await_log("screen CHECK_READY", ready)
+    assert current_run(web)["workflow_id"] == workflow_id
+    return ready
+
+
+def enter_resume(sim, state, ready=None):
+    ready = ready or sim.await_log("[verified-loop] ready")
+    sim.gesture("down")
+    ready = sim.await_log("screen HOME", ready)
+    sim.gesture("click")
+    ready = sim.await_log("screen RESUME", ready)
+    sim.gesture("click")
+    return sim.await_log(f"screen {state}", ready)
+
+
 def advance_event_setup(sim, web):
-    ready = sim.await_log("[verified-loop] ready")
-    state = get_json(web, "/api/case")
+    ready = enter_workflow(sim, web, "event-setup")
+    state = current_run(web)
     assert state["workflow_id"] == "event-setup"
     if state["step"]["id"] == "review-plan":
         plan = sim.capture("00a-review-plan")
         sim.gesture("click")
         ready = sim.await_log("screen CHECK_READY", ready)
-        assert get_json(web, "/api/case")["step"]["id"] == "connect-feed"
+        assert current_run(web)["step"]["id"] == "connect-feed"
         sim.capture("00b-connect-feed", plan)
         sim.gesture("click")
         ready = sim.await_log("screen CHECK_READY", ready)
-    signal = get_json(web, "/api/case")
+    signal = current_run(web)
     assert signal["status"] == "CHECK_READY" and signal["step"]["id"] == "hdmi-signal"
     return ready
 
@@ -117,14 +152,14 @@ def drive(sim, web, mock):
     sim.gesture("click")
     if mock:
         pending = sim.await_log("screen SYNC_PENDING", selected)
-        state = get_json(web, "/api/case")
+        state = current_run(web)
         assert state["status"] == "SYNC_PENDING" and state["last_remote_sync_at"] is None
         sim.capture("03-pending-readback")
         mock.read_status = 200
         sim.gesture("click")
         selected = pending
     acknowledged = sim.await_log("screen WAITING_RESOLUTION", selected)
-    state = get_json(web, "/api/case")
+    state = current_run(web)
     assert state["status"] == "WAITING_RESOLUTION"
     assert state["remote_page_id"] and state["last_remote_sync_at"]
     confirmed = sim.capture("04-confirmed", second)
@@ -137,23 +172,29 @@ def drive(sim, web, mock):
 
 
 @contextmanager
-def launch_simulator(app, output, prefix):
+def launch_simulator(app, output, prefix, *, auth=None, browser_url=None):
     if not (GLASSES / "dist/index.html").exists():
         raise RuntimeError("Build the frontend before running simulator verification")
     app_port, sim_port = unused_port(), unused_port()
     while app_port == sim_port:
         sim_port = unused_port()
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=app_port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=app_port, log_level="warning", proxy_headers=False))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
     web_url = f"http://127.0.0.1:{app_port}"
     try:
         with tempfile.TemporaryDirectory(prefix="verified-loop-sim-") as data:
-            with httpx.Client(base_url=web_url) as web:
-                wait_for("API", lambda: get_json(web, "/api/case"))
+            target = browser_url(web_url) if browser_url else nullcontext(web_url)
+            with httpx.Client(base_url=web_url, auth=auth) as web, target as target_url:
+                def service_ready():
+                    response = web.get("/api/workflows")
+                    if response.status_code == 401:
+                        raise RuntimeError("The headless simulator does not supply a backend login")
+                    return response.is_success
+                wait_for("API", service_ready)
                 with (Path(data) / "simulator-process.log").open("wb") as log:
                     process = subprocess.Popen([
-                        simulator_path(), web_url, "--automation-port", str(sim_port),
+                        simulator_path(), target_url, "--automation-port", str(sim_port),
                     ], cwd=data, stdout=log, stderr=subprocess.STDOUT)
                     try:
                         with httpx.Client(base_url=f"http://127.0.0.1:{sim_port}", timeout=4) as control:
@@ -178,6 +219,14 @@ def launch_simulator(app, output, prefix):
         thread.join(timeout=10)
 
 
+def live_simulator(app, output, prefix):
+    password = os.environ.get("EVILOOP_ACCESS_PASSWORD", "")
+    if not password:
+        raise RuntimeError("Configure the protected local service before launching a live Notion test")
+    auth = ("eviloop", password)
+    return launch_simulator(app, output, prefix, auth=auth, browser_url=partial(authenticated_simulator_url, auth=auth))
+
+
 def run(output: Path, live: bool):
     output.mkdir(parents=True, exist_ok=True)
     prefix = "LIVE" if live else "MOCK-NOTION-official-simulator"
@@ -196,22 +245,28 @@ def run(output: Path, live: bool):
             access, access_client = notion_from_env()
             if not access or not access_client:
                 raise RuntimeError("Live Notion credentials are missing")
-            with access_client:
+            try:
                 access.check_access()
+            finally:
+                access_client.close()
         try:
-            with launch_simulator(app, output, prefix) as (simulator, web):
+            launch = live_simulator if live else launch_simulator
+            with launch(app, output, prefix) as (simulator, web):
                 state = drive(simulator, web, mock)
-            with app.state.store.db() as connection:
+            store = app.state.runs.get(UUID(state["case_id"]))
+            with store.db() as connection:
                 current = connection.execute("SELECT * FROM active_case").fetchone()
-                failure = app.state.store.failure_record(connection, current)
+                failure = store.failure_record(connection, current)
                 event = connection.execute(
                     "SELECT remote_ack FROM evidence WHERE event_id = ?", (str(failure.event_id),),
                 ).fetchone()
                 assert event["remote_ack"] == 1
             if live:
                 provider, readback_client = notion_from_env()
-                with readback_client:
+                try:
                     assert provider.confirm_failure(UUID(state["remote_page_id"]), failure)
+                finally:
+                    readback_client.close()
             else:
                 assert mock.posts == 1
             report = {

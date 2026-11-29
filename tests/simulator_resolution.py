@@ -6,74 +6,49 @@ from uuid import UUID
 
 from dotenv import load_dotenv
 
-from simulator_workflow import get_json, launch_simulator
-from verified_loop.app import DEFAULT_WORKFLOW, ROOT, create_app, notion_from_env
-from verified_loop.models import Failure
-from verified_loop.notion import read_text
-from verified_loop.store import CaseStore
-from verified_loop.workflow import load_workflow
+from simulator_workflow import get_json, live_simulator
+from verified_loop.app import ROOT, create_app, notion_from_env
 
+def drive(sim, web, run_id):
+    def read_run():
+        return get_json(web, f"/api/runs/{run_id}")
 
-def restore_live_case(db, proof, provider):
-    if proof["external_api"] != "live":
-        raise RuntimeError("A live Gate 1 readback is required")
-    remote_id = UUID(proof["remote_page_id"])
-    store = CaseStore(db, provider, load_workflow(DEFAULT_WORKFLOW))
-    existing = store.get()
-    if existing.remote_page_id:
-        if existing.remote_page_id != remote_id:
-            raise RuntimeError("The evidence directory already belongs to another case")
-        return
-    prefix = "Recorded at (UTC): "
-    stamp = next(
-        text[len(prefix):]
-        for block in provider.blocks(remote_id) if block.get("type") == "paragraph"
-        if (text := read_text(block["paragraph"]["rich_text"])).startswith(prefix)
-    )
-    definition = store.engine.definition
-    version = proof.get("procedure_version", definition.legacy.version)
-    workflow_id = proof.get("workflow_id")
-    step_id = proof.get("step_id", definition.legacy.step)
-    step = definition.steps[step_id]
-    failure = Failure(
-        case_id=proof["case_id"], event_id=proof["event_id"],
-        procedure_version=version, timestamp_utc=stamp, step_id=step_id, title=step.title,
-        workflow_id=workflow_id, assigned_role=step.exception.assigned_role,
-    )
-    if not provider.confirm_failure(remote_id, failure):
-        raise RuntimeError("The original failure no longer matches the readback")
-    with store.db() as connection:
-        connection.execute(
-            """UPDATE active_case SET case_id = ?, remote_page_id = ?, status = 'WAITING_RESOLUTION',
-               revision = ?, last_remote_sync_at = ?, opened_at = ?, updated_at = ?,
-               procedure_version = ?, workflow_id = ?, step_id = ?, exception_event_id = ?
-               WHERE singleton = 1""",
-            (str(failure.case_id), str(remote_id), proof.get("revision", 2), proof["confirmed_at"], stamp, stamp,
-             version, workflow_id, step_id if workflow_id else None, str(failure.event_id) if workflow_id else None),
-        )
-        connection.execute(
-            """INSERT INTO evidence (event_id, case_id, kind, actor_origin, timestamp_utc,
-               procedure_version, remote_ack, step_id, exception_event_id)
-               VALUES (?, ?, ?, 'wearer_self_report', ?, ?, 1, ?, ?)""",
-            (str(failure.event_id), str(failure.case_id), "decision:fail" if workflow_id else "fail", stamp,
-             version, step_id if workflow_id else None, str(failure.event_id) if workflow_id else None),
-        )
-
-
-def drive(sim, web):
+    state = read_run()
+    if state["status"] == "CLOSED":
+        return state
     ready = sim.await_log("[verified-loop] ready")
-    state = get_json(web, "/api/case")
+    sim.gesture("down")
+    ready = sim.await_log("screen HOME", ready)
+    sim.gesture("click")
+    ready = sim.await_log("screen RESUME", ready)
+    unfinished = get_json(web, "/api/runs?unfinished=true")
+    index = next(index for index, run in enumerate(unfinished) if run["run_id"] == run_id)
+    for _ in range(index):
+        sim.gesture("down")
+        ready = sim.await_log("screen RESUME", ready)
+        sim.gesture("click")
+        ready = sim.await_log("screen RESUME", ready)
+    sim.gesture("click")
+    ready = sim.await_log("screen " + state["status"], ready)
     if state["status"] == "WAITING_RESOLUTION":
         first = sim.capture("01-waiting")
         sim.gesture("click")
         ready = sim.await_log("screen RECHECK_REQUIRED", ready)
         sim.capture("02-resolution", first)
-        state = get_json(web, "/api/case")
+        state = read_run()
     if state["status"] == "RECHECK_REQUIRED":
         assert state["resolution"]["origin"] in {"authorized_supervisor", "demo_supervisor"}
         resolution = sim.capture("02-resolution")
-        sim.gesture("click")
-        ready = sim.await_log("recheck choices ready", ready)
+        for _ in range(250):
+            sim.gesture("click")
+            ready = sim.await_log("screen RECHECK_REQUIRED", ready)
+            next_action = sim.await_log("[verified-loop] proposal action", ready)
+            message = next(entry["message"] for entry in sim.entries() if entry["id"] == next_action)
+            ready = next_action
+            if message.endswith("retest"):
+                break
+        else:
+            raise RuntimeError("Could not reach the recheck after reading the proposal")
         sim.capture("03-operator-recheck", resolution)
         sim.gesture("click")
     elif state["status"] == "SYNC_PENDING_CLOSE":
@@ -86,7 +61,7 @@ def drive(sim, web):
         first = sim.await_log("screen UPDATING", ready)
         outcome = sim.await_log("screen ", first)
         assert outcome > first
-    state = get_json(web, "/api/case")
+    state = read_run()
     if state["status"] != "CLOSED":
         sim.capture("04-unconfirmed")
         raise RuntimeError(f"Closure remained {state['status']} ({state['sync_issue']})")
@@ -98,19 +73,23 @@ def drive(sim, web):
 
 def run(failure_evidence: Path, output: Path):
     output.mkdir(parents=True, exist_ok=True)
-    db = output / "cases.sqlite3"
+    db = failure_evidence.parent / "cases.sqlite3"
     proof = json.loads(failure_evidence.read_text(encoding="utf-8"))
+    if proof.get("external_api") != "live":
+        raise RuntimeError("This command needs a genuine report and its persisted run data")
     load_dotenv(ROOT / ".env")
     provider, client = notion_from_env()
     if not provider or not client:
         raise RuntimeError("Notion connection credentials are missing")
-    with client:
-        restore_live_case(db, proof, provider)
+    try:
+        run_id = proof["case_id"]
         app = create_app(db, provider)
-        with launch_simulator(app, output, "LIVE") as (simulator, web):
-            state = drive(simulator, web)
+        with live_simulator(app, output, "LIVE") as (simulator, web):
+            original = get_json(web, f"/api/runs/{run_id}")
+            assert original["remote_page_id"] == proof["remote_page_id"]
+            state = drive(simulator, web, run_id)
         remote_id = UUID(state["remote_page_id"])
-        store = CaseStore(db, provider, load_workflow(DEFAULT_WORKFLOW))
+        store = app.state.runs.get(UUID(run_id))
         with store.db() as connection:
             event = connection.execute(
                 "SELECT remote_payload FROM evidence WHERE kind = 'recheck_pass' AND remote_ack = 1"
@@ -133,6 +112,8 @@ def run(failure_evidence: Path, output: Path):
         }
         (output / "LIVE-closure.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report, indent=2))
+    finally:
+        client.close()
 
 
 if __name__ == "__main__":

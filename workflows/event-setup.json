@@ -1,7 +1,7 @@
 {
   "id": "event-setup",
   "name": "Event equipment setup",
-  "version": "av-kit-v2",
+  "version": "av-kit-v3",
   "start": "review-plan",
   "legacy": {
     "version": "av-kit-v1",
@@ -43,14 +43,14 @@
       "choices": [
         {
           "id": "pass",
-          "label": "Pass",
+          "label": "Picture is stable",
           "transition": {
             "effect": "complete"
           }
         },
         {
           "id": "fail",
-          "label": "Fail",
+          "label": "Report problem",
           "transition": {
             "effect": "exception"
           }

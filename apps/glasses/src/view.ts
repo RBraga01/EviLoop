@@ -1,14 +1,20 @@
+import { BODY_LINES, BODY_WIDTH, wrap } from "./layout"
+import { voiceScreen } from "./voice"
+import type { VoiceAction, VoiceState } from "./voice"
+
 export interface CaseState {
   case_id: string
   workflow_id: string
   workflow_name: string
+  step_number: number
   step: {
     id: string
     title: string
     prompt: string
+    prompt_without_voice?: string | null
     recheck_prompt: string
     symbol: "task" | "signal"
-    choices: { id: string; label: string }[]
+    choices: { id: string; label: string; voice_note?: boolean }[]
     assignment_role: string | null
   }
   status: "CHECK_READY" | "CHECK_PASSED" | "SYNC_PENDING" | "WAITING_RESOLUTION"
@@ -22,128 +28,181 @@ export interface CaseState {
   resolution?: { summary: string; origin: "authorized_supervisor" | "demo_supervisor" } | null
 }
 
-export type Action = `decision/${string}` | "retry" | "reload" | "refresh" | "retest" | "recheck-pass" | "recheck-fail"
-export type Mark = "task" | "signal" | "sync" | "waiting" | "fix" | "retest" | "verified" | "warning"
+export type Action = "retry" | "reload" | "refresh" | "retest" | "recheck-pass" | "recheck-fail"
+  | "home" | "show-workflows" | "show-runs" | "next-item" | "start-run" | "open-run"
+  | "next-page" | "read-again" | DecisionAction | VoiceAction
+type DecisionAction = `decision/${string}`
 export type Choice = { action: Action; label: string }
+export type Mark = "loop" | "verified" | "warning"
 
 export interface Screen {
   title: string
   detail: string
   context?: string
-  stage: 0 | 1 | 2 | 3
-  mark: Mark
+  progress?: string
+  mark?: Mark
   choices: Choice[]
+  gesture?: string
 }
 
-const reload: Choice = { action: "reload", label: "Reload" }
-const refresh: Choice = { action: "refresh", label: "Refresh" }
-const retry: Choice = { action: "retry", label: "Retry" }
+export interface WorkflowSummary { id: string; name: string }
+export interface RunSummary { run_id: string; workflow_name: string; step_title: string; step_number: number }
 
-const stages: Record<CaseState["status"], Screen["stage"]> = {
-  CHECK_READY: 0, CHECK_PASSED: 3, SYNC_PENDING: 0, WAITING_RESOLUTION: 1,
-  RECHECK_REQUIRED: 2, SYNC_PENDING_RECHECK: 2, SYNC_PENDING_CLOSE: 3,
-  CLOSED: 3, STALE_VERSION_BLOCKED: 0,
+export type Page =
+  | { mode: "HOME" }
+  | { mode: "WORKFLOWS"; items: WorkflowSummary[]; index: number }
+  | { mode: "RESUME"; items: RunSummary[]; index: number }
+  | { mode: "CASE"; run: CaseState }
+
+const home: Choice = { action: "home", label: "Back to Home" }
+const reload: Choice = { action: "reload", label: "Check status" }
+const refresh: Choice = { action: "refresh", label: "Check updates" }
+const retry: Choice = { action: "retry", label: "Retry sync" }
+
+export function screenFor(
+  page: Page, busy: Action | null, retesting: boolean, failed: Action | null, proposalPage = 0, voiceAvailable = false, voice?: VoiceState,
+): Screen {
+  const run = page.mode === "CASE" ? page.run : null
+  if (busy) {
+    return {
+      title: busy === "voice-confirm" ? "Saving your note" : busy.startsWith("voice-") ? "Preparing voice note"
+        : run ? "Checking work" : "Opening work",
+      detail: "Please wait.",
+      context: run?.workflow_name, choices: [],
+    }
+  }
+  if (failed) {
+    return {
+      title: "Connection interrupted",
+      detail: run ? "Latest result unconfirmed. Try again." : "Could not reach the work server.",
+      context: run?.workflow_name, mark: "warning", choices: [{ label: "Try again", action: failed }, home],
+    }
+  }
+  if (voice) return voiceScreen(voice)
+  if (page.mode === "CASE") return view(page.run, retesting, proposalPage, voiceAvailable)
+  if (page.mode === "HOME") {
+    return {
+      title: "EviLoop", detail: "Act. Verify. Close.", mark: "loop",
+      choices: [
+        { action: "show-workflows", label: "Start New Work" },
+        { action: "show-runs", label: "Resume Work" },
+      ],
+    }
+  }
+  const count = page.items.length
+  if (!count) {
+    return {
+      title: page.mode === "RESUME" ? "No unfinished work" : "No workflows available",
+      detail: page.mode === "RESUME" ? "Start a new workflow from Home." : "Ask your lead which workflow to use.",
+      choices: [home],
+    }
+  }
+  const progress = count > 1 ? (page.index + 1) + " of " + count : undefined
+  const alternative: Choice = count > 1
+    ? { action: "next-item", label: page.mode === "RESUME" ? "Next saved run" : "Next workflow" } : home
+  const gesture = count > 1 ? "Swipe / Tap / Double-tap for Home" : undefined
+  if (page.mode === "WORKFLOWS") {
+    return {
+      context: "Choose a workflow", title: page.items[page.index].name, detail: "Start a new run.",
+      progress, choices: [{ action: "start-run", label: "Start workflow" }, alternative], gesture,
+    }
+  }
+  const runToResume = page.items[page.index]
+  return {
+    context: "Resume Work  /  " + runToResume.run_id.slice(0, 8), title: runToResume.workflow_name,
+    detail: "Step " + runToResume.step_number + ": " + runToResume.step_title,
+    progress, choices: [{ action: "open-run", label: "Resume this run" }, alternative], gesture,
+  }
 }
 
 function throttled(issue: string | null): boolean {
   return issue === "notion_rate_limited" || issue === "notion_http_429" || issue === "notion_http_529"
 }
 
-function abridge(summary: string): string {
-  const characters = Array.from(summary)
-  return characters.length <= 72 ? summary : characters.slice(0, 69).join("").trimEnd() + "..."
+function proposal(resolution: NonNullable<CaseState["resolution"]>, page: number): Screen {
+  const lines = wrap(resolution.summary, BODY_WIDTH)
+  const total = Math.ceil(lines.length / BODY_LINES)
+  const index = Math.min(page, total - 1)
+  const last = index === total - 1
+  const provenance = resolution.origin === "demo_supervisor" ? "Demo-role reviewer" : "Authorized reviewer"
+  return {
+    title: "Fix proposed",
+    detail: lines.slice(index * BODY_LINES, (index + 1) * BODY_LINES).join("\n"),
+    context: provenance, progress: total > 1 ? (index + 1) + " of " + total : undefined,
+    choices: last
+      ? [{ action: "retest", label: "Verify the fix" }, total > 1 ? { action: "read-again", label: "Read again" } : refresh]
+      : [{ action: "next-page", label: "Read next page" }, refresh],
+  }
 }
 
-export function view(state: CaseState | null, busy = false, retesting = false): Screen {
-  const stage = state ? stages[state.status] : 0
-  if (busy) {
-    return { title: "Working", detail: "Syncing the latest case status.", stage, mark: "sync", choices: [] }
-  }
-  if (!state) {
-    return {
-      title: "Offline",
-      detail: "Reconnect to load your workflow.",
-      stage, mark: "warning", choices: [reload],
-    }
-  }
-
+export function view(state: CaseState, retesting = false, proposalPage = 0, voiceAvailable = false): Screen {
+  const context = state.workflow_name
+  const progress = "Step " + state.step_number
   switch (state.status) {
     case "CHECK_READY":
       return {
-        title: state.step.title,
-        detail: state.step.prompt,
-        context: state.workflow_name,
-        stage, mark: state.step.symbol,
-        choices: state.step.choices.map(({ id, label }) => ({ action: `decision/${id}`, label })),
+        title: state.step.title, context, progress,
+        detail: (!voiceAvailable && state.step.prompt_without_voice) || state.step.prompt,
+        choices: state.step.choices.filter(choice => voiceAvailable || !choice.voice_note)
+          .map(({ id, label, voice_note }) => ({ action: voice_note ? "voice-start" : ("decision/" + id) as DecisionAction, label })),
       }
     case "CHECK_PASSED":
       return {
-        title: "Workflow complete", detail: "Your confirmation has been recorded.",
-        context: state.step.title,
-        stage, mark: "verified", choices: [],
+        title: "Work complete", detail: "Your confirmation is saved in EviLoop.",
+        context, mark: "verified", choices: [home],
       }
     case "SYNC_PENDING":
       return {
-        title: "Saving exception",
+        title: "Problem saved locally",
         detail: state.sync_issue === "notion_not_configured"
-          ? "Connect Notion, then retry."
-          : throttled(state.sync_issue) ? "Notion is busy. Wait, then retry." : "Waiting for confirmation from Notion.",
-        context: state.step.title,
-        stage, mark: "sync", choices: [retry],
+          ? "Notion is not connected. Ask your lead."
+          : throttled(state.sync_issue) ? "Notion is busy. Wait, then retry." : "Notion has not confirmed the report.",
+        context, progress, choices: state.sync_issue === "notion_not_configured" ? [home] : [retry, home],
       }
     case "WAITING_RESOLUTION":
       if (!state.remote_page_id || !state.last_remote_sync_at) {
         return {
-          title: "Sync unconfirmed", detail: "Reload to check the saved status.",
-          stage, mark: "warning", choices: [reload],
+          title: "Report unconfirmed", detail: "Check whether the report was saved.",
+          context, progress, mark: "warning", choices: [reload, home],
         }
       }
       return {
-        title: "Waiting for resolution",
-        detail: throttled(state.sync_issue) ? "Notion is busy. Wait, then refresh."
-          : state.sync_issue ? "Could not read the proposed resolution." : "Recorded in Notion.",
-        context: state.step.assignment_role ? `Assigned role · ${state.step.assignment_role}` : state.step.title,
-        stage, mark: "waiting", choices: [refresh],
+        title: "Waiting for a fix",
+        detail: throttled(state.sync_issue) ? "Notion is busy. Wait, then check again."
+          : state.sync_issue ? "The report is saved. Updates are unavailable."
+            : "Report confirmed in Notion.\n" + (state.step.assignment_role
+              ? "Reviewer role: " + state.step.assignment_role : "Waiting for a proposal."),
+        context, progress, choices: [refresh, home],
       }
-    case "RECHECK_REQUIRED": {
+    case "RECHECK_REQUIRED":
       if (!state.resolution || state.sync_issue) {
         return {
-          title: "Check the fix", detail: "Refresh to confirm the latest proposal.",
-          stage, mark: "warning", choices: [refresh],
+          title: "Proposal unconfirmed", detail: "Check for the latest proposal before verifying.",
+          context, progress, mark: "warning", choices: [refresh, home],
         }
       }
-      const author = state.resolution.origin === "demo_supervisor" ? "Demo supervisor" : "Authorized supervisor"
       return retesting ? {
-        title: "Verify again", detail: state.step.recheck_prompt,
-        context: state.step.title,
-        stage, mark: "retest",
-        choices: [{ action: "recheck-pass", label: "Pass" }, { action: "recheck-fail", label: "Fail" }],
-      } : {
-        title: "Fix proposed", detail: abridge(state.resolution.summary), context: author,
-        stage, mark: "fix", choices: [{ action: "retest", label: "Retest" }, refresh],
-      }
-    }
+        title: "Verify the fix", detail: state.step.recheck_prompt, context: state.step.title, progress,
+        choices: [{ action: "recheck-pass", label: "Fix worked" }, { action: "recheck-fail", label: "Still broken" }],
+      } : proposal(state.resolution, proposalPage)
     case "SYNC_PENDING_RECHECK":
     case "SYNC_PENDING_CLOSE":
       return {
-        title: "Saving result",
+        title: "Result saved locally",
         detail: state.sync_issue === "notion_status_conflict"
-          ? "The record changed. Check Notion."
-          : throttled(state.sync_issue) ? "Notion is busy. Wait, then retry." : "Waiting for confirmation from Notion.",
-        context: state.step.title,
-        stage, mark: "sync", choices: [retry],
+          ? "The Notion record changed. Ask your lead."
+          : throttled(state.sync_issue) ? "Notion is busy. Wait, then retry." : "Notion has not confirmed the result.",
+        context, progress, choices: state.sync_issue === "notion_status_conflict" ? [home] : [retry, home],
       }
     case "CLOSED":
       return {
-        title: "Verified closed", detail: `${state.step.title} · Verification passed.`,
-        context: "Confirmed in Notion",
-        stage, mark: "verified", choices: [],
+        title: "Work complete", detail: "You verified the fix.\nClosure confirmed in Notion.",
+        context, mark: "verified", choices: [home],
       }
     case "STALE_VERSION_BLOCKED":
       return {
-        title: "Workflow changed",
-        detail: "Ask your lead for the latest procedure.",
-        stage, mark: "warning", choices: [],
+        title: "Workflow changed", detail: "Ask your lead which procedure to use.",
+        context, mark: "warning", choices: [home],
       }
   }
 }

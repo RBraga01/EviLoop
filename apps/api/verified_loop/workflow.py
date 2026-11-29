@@ -34,6 +34,7 @@ class Choice(DefinitionModel):
     id: Identifier
     label: Label
     transition: Transition
+    voice_note: bool = False
 
 
 class ExceptionRule(DefinitionModel):
@@ -50,6 +51,7 @@ class ExceptionRule(DefinitionModel):
 class Step(DefinitionModel):
     title: Label
     prompt: Prompt
+    prompt_without_voice: Prompt | None = None
     recheck_prompt: Prompt | None = None
     symbol: Literal["task", "signal"] = "task"
     choices: list[Choice] = Field(min_length=1, max_length=2)
@@ -59,6 +61,10 @@ class Step(DefinitionModel):
     def validate_choices(self):
         if len({choice.id for choice in self.choices}) != len(self.choices):
             raise ValueError("choice IDs must be unique within a step")
+        voice_choices = [choice for choice in self.choices if choice.voice_note]
+        if voice_choices and (len(voice_choices) != 1 or len(self.choices) == 1
+                              or voice_choices[0].transition.effect == "exception"):
+            raise ValueError("a voice choice must advance or complete, with a non-voice alternative")
         if any(choice.transition.effect == "exception" for choice in self.choices) != bool(self.exception):
             raise ValueError("exception choices must have a matching exception rule")
         return self
@@ -128,11 +134,26 @@ class WorkflowEngine:
     def step_view(self, step_id: str) -> StepView:
         step = self.definition.steps[step_id]
         return StepView(
-            id=step_id, title=step.title, prompt=step.prompt,
+            id=step_id, title=step.title, prompt=step.prompt, prompt_without_voice=step.prompt_without_voice,
             recheck_prompt=step.recheck_prompt or step.prompt, symbol=step.symbol,
-            choices=[{"id": choice.id, "label": choice.label} for choice in step.choices],
+            choices=[{"id": choice.id, "label": choice.label, "voice_note": choice.voice_note} for choice in step.choices],
             assignment_role=step.exception.assigned_role if step.exception else None,
         )
+
+    def step_number(self, history) -> int:
+        advances = 0
+        for kind, step_id in history:
+            step = self.definition.steps.get(step_id)
+            if step is None:
+                continue
+            if kind == "closed":
+                transition = step.exception.verified if step.exception else None
+            else:
+                choice_id = kind.removeprefix("decision:")
+                transition = next((choice.transition for choice in step.choices if choice.id == choice_id), None)
+            if transition and transition.effect == "advance":
+                advances += 1
+        return advances + 1
 
     def accepts(self, workflow_id: str | None, version: str, step_id: str) -> bool:
         legacy = self.definition.legacy
